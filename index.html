@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flash Sale</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1c2430; }
+    main { max-width: 960px; margin: 0 auto; padding: 32px 20px; }
+    h1 { margin: 0 0 4px; }
+    .intro { margin: 0 0 16px; color: #566070; }
+    #message { min-height: 24px; margin: 0 0 16px; font-weight: 600; }
+    #message.good { color: #17693a; }
+    #message.bad { color: #b3261e; }
+    #products { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px; }
+    .card { background: white; border: 1px solid #dde1e7; border-radius: 10px; padding: 18px; }
+    .card h2 { margin: 0 0 8px; font-size: 18px; overflow-wrap: anywhere; }
+    .price { font-size: 22px; font-weight: 700; margin: 0 0 4px; }
+    .stock { margin: 0 0 14px; color: #566070; }
+    button { width: 100%; padding: 10px; border: 0; border-radius: 6px; background: #1f4fbf; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+    button:hover { background: #183f99; }
+    button:disabled { background: #dde1e7; color: #566070; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Flash Sale</h1>
+    <p class="intro">Limited stock. First come, first served.</p>
+    <p id="message" role="status"></p>
+    <div id="products"></div>
+  </main>
+
+  <script>
+    const productsBox = document.getElementById("products");
+    const messageBox = document.getElementById("message");
+
+    function showMessage(text, type) {
+      messageBox.textContent = text;
+      messageBox.className = type;
+    }
+
+    // Make one HTML element. textContent shows names as plain text, so a
+    // product name containing HTML or a script can never run.
+    function makeElement(tag, text, className = "") {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      element.className = className;
+      return element;
+    }
+
+    function makeCard(product) {
+      const card = makeElement("article", "", "card");
+      const soldOut = product.stock === 0;
+      const button = makeElement("button", soldOut ? "Sold out" : "Buy");
+      button.disabled = soldOut;
+      button.addEventListener("click", () => buy(product, button));
+      card.append(
+        makeElement("h2", product.name),
+        makeElement("p", "\u20B9" + product.price.toLocaleString("en-IN"), "price"),
+        makeElement("p", product.stock + " left", "stock"),
+        button
+      );
+      return card;
+    }
+
+    // Ask the API for the products and draw them.
+    async function loadProducts() {
+      const response = await fetch("/products");
+      if (!response.ok) throw new Error("Could not load products");
+      const products = await response.json();
+      productsBox.replaceChildren(...products.map(makeCard));
+    }
+
+    // Send the order to the API, then show the result.
+    async function buy(product, button) {
+      button.disabled = true; // stops an accidental double-click
+      try {
+        const response = await fetch("/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ product_id: product.id }),
+        });
+        const result = await response.json();
+        if (response.ok) {
+          showMessage(`You bought ${product.name}. Order number: ${result.order_id}`, "good");
+        } else if (response.status === 409) {
+          showMessage(`Sorry, ${product.name} just sold out.`, "bad");
+        } else {
+          showMessage("Something went wrong. Please try again.", "bad");
+        }
+        await loadProducts();
+      } catch {
+        showMessage("Lost connection to the shop. Refresh the page before trying again.", "bad");
+      }
+    }
+
+    loadProducts().catch(() => showMessage("Could not load products. Is the server running?", "bad"));
+  </script>
+</body>
+</html>

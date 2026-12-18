@@ -1,4 +1,7 @@
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from database import create_tables, get_db
@@ -18,6 +21,12 @@ class NewProduct(BaseModel):
 # The data someone must send to buy a product.
 class NewOrder(BaseModel):
     product_id: int
+
+
+# The web page. It is not part of the API, so we hide it from /docs.
+@app.get("/", include_in_schema=False)
+def home_page():
+    return FileResponse(Path(__file__).parent / "index.html")
 
 
 @app.get("/products")

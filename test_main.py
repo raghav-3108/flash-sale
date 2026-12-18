@@ -35,6 +35,14 @@ def count_orders():
         return db.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
 
 
+# ---------- Web page ----------
+
+def test_home_page_loads(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+
+
 # ---------- Products ----------
 
 def test_list_and_count_agree(client):
@@ -83,6 +91,7 @@ def test_buying_last_item_then_sold_out(client):
 
     # Only one order was saved
     assert count_orders() == 1
+
 
 def test_buying_reduces_stock_and_saves_order(client):
     product_id = add_product(client, stock=3)
