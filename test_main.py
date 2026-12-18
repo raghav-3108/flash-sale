@@ -69,6 +69,21 @@ def test_in_stock_hides_sold_out_products(client):
 
 # ---------- Orders ----------
 
+def test_buying_last_item_then_sold_out(client):
+    product_id = add_product(client, stock=1)
+
+    # The first buyer gets the last item
+    first = client.post("/orders", json={"product_id": product_id})
+    assert first.status_code == 201
+    assert get_stock(client, product_id) == 0
+
+    # The second buyer is too late
+    second = client.post("/orders", json={"product_id": product_id})
+    assert second.status_code == 409
+
+    # Only one order was saved
+    assert count_orders() == 1
+
 def test_buying_reduces_stock_and_saves_order(client):
     product_id = add_product(client, stock=3)
     response = client.post("/orders", json={"product_id": product_id})
