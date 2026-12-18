@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 
 from database import create_tables, get_db
 
-app = FastAPI(title="Flash Sale API")
+app = FastAPI(title="Raghav's Flash Sale API")
 
 create_tables()
 
