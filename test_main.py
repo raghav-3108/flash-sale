@@ -1,21 +1,12 @@
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
+from psycopg.errors import RaiseException
 
 import database
-from main import NewOrder, app, create_order
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    """Give every test its own fresh database, so your real data is safe."""
-    monkeypatch.setattr(database, "DB_PATH", tmp_path / "test.db")
-    database.create_tables()
-    return TestClient(app)
+from main import NewOrder, create_order
 
 
 def add_product(client, stock):
@@ -32,7 +23,7 @@ def get_stock(client, product_id):
 
 def count_orders():
     with database.get_db() as db:
-        return db.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+        return db.execute("SELECT COUNT(*) AS count FROM orders").fetchone()["count"]
 
 
 # ---------- Web page ----------
@@ -119,11 +110,16 @@ def test_error_halfway_undoes_the_order(client):
     # AFTER the order has already been saved.
     with database.get_db() as db:
         db.execute("""
+            CREATE OR REPLACE FUNCTION refuse() RETURNS trigger AS $$
+            BEGIN RAISE EXCEPTION 'forced error'; END
+            $$ LANGUAGE plpgsql
+        """)
+        db.execute("""
             CREATE TRIGGER refuse_updates BEFORE UPDATE ON products
-            BEGIN SELECT RAISE(ABORT, 'forced error'); END
+            FOR EACH ROW EXECUTE FUNCTION refuse()
         """)
 
-    with pytest.raises(sqlite3.IntegrityError, match="forced error"):
+    with pytest.raises(RaiseException, match="forced error"):
         client.post("/orders", json={"product_id": product_id})
 
     assert get_stock(client, product_id) == 5

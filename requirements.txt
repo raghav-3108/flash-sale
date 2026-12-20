@@ -1,2 +1,5 @@
 fastapi[standard]
+psycopg[binary]
+psycopg-pool
+python-dotenv
 pytest

@@ -1,22 +1,25 @@
 """Send 1,000 buyers at once and check whether we oversell.
 
-Starts its own server with a temporary database, so your real data is safe.
+Starts its own server with a separate database, so your real data is safe.
 """
 import asyncio
 import os
-import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from collections import Counter
 from pathlib import Path
 
 import httpx
+import psycopg
+
+from database import connection_settings
+from testing_tools import create_empty_database
 
 BUYERS = 1000
 PRODUCT_ID = 1  # the Phone, which starts with 10 in stock
 PORT = 8123
+DATABASE = "flash_sale_load_test"
 URL = f"http://127.0.0.1:{PORT}"
 
 
@@ -46,37 +49,31 @@ def wait_for_server(server):
     sys.exit("The server did not start.")
 
 
-def read_number(db_file, sql):
-    conn = sqlite3.connect(db_file)
-    try:
+def read_number(sql):
+    with psycopg.connect(connection_settings(DATABASE)) as conn:
         return conn.execute(sql, (PRODUCT_ID,)).fetchone()[0]
-    finally:
-        conn.close()
 
 
 def main():
-    with tempfile.TemporaryDirectory() as folder:
-        db_file = str(Path(folder) / "load_test.db")
-        server = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "main:app",
-             "--port", str(PORT), "--log-level", "critical"],
-            cwd=Path(__file__).parent,
-            env={**os.environ, "FLASH_SALE_DB": db_file},
-        )
-        try:
-            wait_for_server(server)
-            stock_sql = "SELECT stock FROM products WHERE id = ?"
-            before = read_number(db_file, stock_sql)
-            start = time.perf_counter()
-            results = Counter(asyncio.run(send_all_buyers()))
-            seconds = time.perf_counter() - start
-            after = read_number(db_file, stock_sql)
-            orders = read_number(
-                db_file, "SELECT COUNT(*) FROM orders WHERE product_id = ?"
-            )
-        finally:
-            server.terminate()
-            server.wait()
+    create_empty_database(DATABASE)
+    server = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "main:app",
+         "--port", str(PORT), "--log-level", "critical"],
+        cwd=Path(__file__).parent,
+        env={**os.environ, "PGDATABASE": DATABASE},
+    )
+    try:
+        wait_for_server(server)
+        stock_sql = "SELECT stock FROM products WHERE id = %s"
+        before = read_number(stock_sql)
+        start = time.perf_counter()
+        results = Counter(asyncio.run(send_all_buyers()))
+        seconds = time.perf_counter() - start
+        after = read_number(stock_sql)
+        orders = read_number("SELECT COUNT(*) FROM orders WHERE product_id = %s")
+    finally:
+        server.terminate()
+        server.wait()
 
     sold_out = results.pop(409, 0)
     accepted = results.pop(201, 0)

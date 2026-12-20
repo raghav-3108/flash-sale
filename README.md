@@ -2,7 +2,7 @@
 
 A small order system for flash sales, where many people try to buy a few items at the same moment. The main goal is to **never sell more items than are in stock**.
 
-Built with Python, FastAPI and SQLite, with a simple web page for buying.
+Built with Python, FastAPI and PostgreSQL, with a simple web page for buying.
 
 ## The problem
 
@@ -22,7 +22,7 @@ The stock check and the stock update happen in one SQL statement:
 UPDATE products SET stock = stock - 1 WHERE id = ? AND stock > 0
 ```
 
-The database runs one write at a time, so no other buyer can get in between the check and the update. If no row was changed, the item is sold out and the buyer gets a `409` response.
+PostgreSQL locks the product's row during the update, so no other buyer can get in between the check and the update. Buyers of other products do not have to wait. If no row was changed, the item is sold out and the buyer gets a `409` response.
 
 The stock update and the new order are also in one **transaction**. If any step fails, everything is undone.
 
@@ -42,19 +42,31 @@ The web page creates a key for each purchase. It throws the key away after a cle
 
 ## Load test results
 
-`load_test.py` sends 1,000 orders at once for a product with 10 in stock. I ran it three times on the first version and four times on the current one:
+`load_test.py` sends 1,000 orders at once for a product with 10 in stock:
 
 | | Check, then update | One-step update (this project) |
 |---|---|---|
 | Orders accepted | 352 to 388 | **10 every time** |
 | Oversold by | 342 to 378 | **0** |
-| Time for 1,000 requests | 9.4 to 10.3 s | 8.1 to 12.4 s |
 
-Measured on a laptop (Intel i5-12500H, 16 GB RAM, Windows 11, Python 3.13), with the server and the test on the same machine. The "check, then update" version is not in this repository. It was a temporary copy made for comparison. Times vary a lot between runs, so the important result is the number of orders, not the speed.
+The "check, then update" version was a temporary copy made for comparison, tested three times on SQLite, which this project used at first. The current version was tested four times on PostgreSQL.
+
+### Why PostgreSQL
+
+I also compared the two databases with 1,000 orders that all succeed, sent over 50 connections, six runs each:
+
+| | SQLite | PostgreSQL |
+|---|---|---|
+| Total time | 16.5 to 19.7 s | 10.7 to 12.5 s |
+| Failed orders (`500`) | 0 to 9 per run | **0** |
+
+About 10 seconds of each run is the test script itself: 1,000 requests that do not use the database take that long too. So these numbers compare the two databases, but they do not show the most the server can handle.
+
+All tests ran on one laptop (Intel i5-12500H, 16 GB RAM, Windows 11, Python 3.13).
 
 ## Run it
 
-You need Python 3.10 or newer.
+You need Python 3.10 or newer, and PostgreSQL (tested with version 17).
 
 ```bash
 git clone https://github.com/raghav-3108/flash-sale.git
@@ -63,13 +75,19 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows
 # source .venv/bin/activate     # Mac or Linux
 pip install -r requirements.txt
+createdb -h localhost -U postgres flash_sale
+```
+
+Copy `.env.example` to `.env` and put your PostgreSQL password in it. Then start the server:
+
+```bash
 fastapi dev main.py
 ```
 
 - Web page: http://127.0.0.1:8000
 - API docs: http://127.0.0.1:8000/docs
 
-The database is created with sample products the first time you start the app.
+The tables are created with sample products the first time you start the app.
 
 ## API
 
@@ -91,9 +109,9 @@ pytest                 # 18 automated tests
 python load_test.py    # 1,000 buyers at once
 ```
 
-The tests include 50 buyers competing for 10 items, and a forced database error halfway through an order to check that nothing is left half done. Both commands use temporary databases, so your real data is not touched.
+The tests include 50 buyers competing for 10 items, and a forced database error halfway through an order to check that nothing is left half done. Both commands use their own separate databases, so your real data is not touched.
 
 ## Known limits
 
-- **Speed:** SQLite allows only one write at a time, which limits how many orders it can handle. Moving to PostgreSQL is planned.
+- **Popular products:** orders for the same product still wait for each other, because they change the same row.
 - **No login:** anyone can add products or place orders.

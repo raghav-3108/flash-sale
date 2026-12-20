@@ -1,16 +1,25 @@
-import sqlite3
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field
-import sqlite3
 
-from database import create_tables, get_db
+from database import create_tables, get_db, pool
 
-app = FastAPI(title="Raghav's Flash Sale API")
 
-create_tables()
+@asynccontextmanager
+async def lifespan(app):
+    # Runs when the server starts. Fails within 10 seconds if it can't connect.
+    pool.open(wait=True, timeout=10)
+    create_tables()
+    yield
+    # Runs when the server stops.
+    pool.close()
+
+
+app = FastAPI(title="Raghav's Flash Sale API", lifespan=lifespan)
 
 
 # The data someone must send to create a product.
@@ -43,8 +52,8 @@ def list_products():
 @app.get("/products/count")
 def get_count():
     with get_db() as db:
-        count = db.execute("SELECT COUNT(*) FROM products").fetchone()[0]
-    return {"count": count}
+        row = db.execute("SELECT COUNT(*) AS count FROM products").fetchone()
+    return {"count": row["count"]}
 
 
 @app.get("/products/in-stock")
@@ -60,7 +69,7 @@ def list_products_in_stock():
 def get_product(product_id: int):
     with get_db() as db:
         row = db.execute(
-            "SELECT * FROM products WHERE id = ?", (product_id,)
+            "SELECT * FROM products WHERE id = %s", (product_id,)
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -70,11 +79,11 @@ def get_product(product_id: int):
 @app.post("/products", status_code=201)
 def create_product(product: NewProduct):
     with get_db() as db:
-        cursor = db.execute(
-            "INSERT INTO products (name, price, stock) VALUES (?, ?, ?)",
+        new = db.execute(
+            "INSERT INTO products (name, price, stock) VALUES (%s, %s, %s) RETURNING id",
             (product.name, product.price, product.stock),
-        )
-    return {"id": cursor.lastrowid, **product.model_dump()}
+        ).fetchone()
+    return {"id": new["id"], **product.model_dump()}
 
 
 # Safe for many buyers (stock check and update are one step)
@@ -85,34 +94,33 @@ def create_order(order: NewOrder):
         with get_db() as db:
             # 1. Check the product exists
             row = db.execute(
-                "SELECT id FROM products WHERE id = ?", (order.product_id,)
+                "SELECT id FROM products WHERE id = %s", (order.product_id,)
             ).fetchone()
             if row is None:
                 raise HTTPException(status_code=404, detail="Product not found")
 
             # 2. Save the order first, so a repeated key is caught before the
             #    stock check. Otherwise a retry for the last item says "Sold out".
-            cursor = db.execute(
-                "INSERT INTO orders (product_id, idempotency_key) VALUES (?, ?)",
+            new = db.execute(
+                "INSERT INTO orders (product_id, idempotency_key)"
+                " VALUES (%s, %s) RETURNING id",
                 (order.product_id, order.idempotency_key),
-            )
+            ).fetchone()
 
             # 3. Check and reduce the stock in one step. If it is sold out,
             #    the error also removes the order saved above.
             result = db.execute(
-                "UPDATE products SET stock = stock - 1 WHERE id = ? AND stock > 0",
+                "UPDATE products SET stock = stock - 1 WHERE id = %s AND stock > 0",
                 (order.product_id,),
             )
             if result.rowcount == 0:
                 raise HTTPException(status_code=409, detail="Sold out")
-        return {"order_id": cursor.lastrowid, "product_id": order.product_id}
-    except sqlite3.IntegrityError:
-        # This key may already be used. Find the original order.
+        return {"order_id": new["id"], "product_id": order.product_id}
+    except UniqueViolation:
+        # This key was already used. Find the original order.
         with get_db() as db:
             saved = db.execute(
-                "SELECT id, product_id FROM orders WHERE idempotency_key = ?",
+                "SELECT id, product_id FROM orders WHERE idempotency_key = %s",
                 (order.idempotency_key,),
             ).fetchone()
-        if saved is None:
-            raise  # a different database problem, so don't hide it
         return {"order_id": saved["id"], "product_id": saved["product_id"]}
