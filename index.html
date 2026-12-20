@@ -52,8 +52,11 @@
     function makeCard(product) {
       const card = makeElement("article", "", "card");
       const soldOut = product.stock === 0;
-      const button = makeElement("button", soldOut ? "Sold out" : "Buy");
-      button.disabled = soldOut;
+      // A saved key means we never learned what happened to the last purchase.
+      // Let the buyer check it, even if the item is sold out now.
+      const unsure = sessionStorage.getItem(keyName(product)) !== null;
+      const button = makeElement("button", !soldOut ? "Buy" : unsure ? "Check my order" : "Sold out");
+      button.disabled = soldOut && !unsure;
       button.addEventListener("click", () => buy(product, button));
       card.append(
         makeElement("h2", product.name),
@@ -72,6 +75,21 @@
       productsBox.replaceChildren(...products.map(makeCard));
     }
 
+    function keyName(product) {
+      return "purchase-key-" + product.id;
+    }
+
+    // Reuse the key of an unfinished purchase, or create a new one.
+    // sessionStorage keeps it even if the buyer refreshes the page.
+    function getPurchaseKey(product) {
+      let key = sessionStorage.getItem(keyName(product));
+      if (key === null) {
+        key = crypto.randomUUID();
+        sessionStorage.setItem(keyName(product), key);
+      }
+      return key;
+    }
+
     // Send the order to the API, then show the result.
     async function buy(product, button) {
       button.disabled = true; // stops an accidental double-click
@@ -79,9 +97,18 @@
         const response = await fetch("/orders", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ product_id: product.id }),
+          body: JSON.stringify({
+            product_id: product.id,
+            idempotency_key: getPurchaseKey(product),
+          }),
         });
+        if (response.status >= 500) throw new Error("Server error");
         const result = await response.json();
+
+        // We got a clear answer, so this purchase is finished.
+        // The next click is a new purchase with a new key.
+        sessionStorage.removeItem(keyName(product));
+
         if (response.ok) {
           showMessage(`You bought ${product.name}. Order number: ${result.order_id}`, "good");
         } else if (response.status === 409) {
@@ -89,10 +116,15 @@
         } else {
           showMessage("Something went wrong. Please try again.", "bad");
         }
-        await loadProducts();
       } catch {
-        showMessage("Lost connection to the shop. Refresh the page before trying again.", "bad");
+        // No clear answer: the order may or may not be saved. Keep the key,
+        // so trying again cannot create a second order.
+        showMessage(`We could not confirm your order. Click the ${product.name} button again. You will not get two orders.`, "bad");
+        button.disabled = false;
+        return;
       }
+      // Separate from the code above, so a failed refresh cannot hide the result.
+      loadProducts().catch(() => { button.disabled = false; });
     }
 
     loadProducts().catch(() => showMessage("Could not load products. Is the server running?", "bad"));

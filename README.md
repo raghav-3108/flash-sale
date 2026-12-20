@@ -38,6 +38,8 @@ The key column is `UNIQUE`, so the database itself refuses a second order with t
 
 The order is saved before the stock is checked. Otherwise, a buyer who got the last item and retried would be told "Sold out".
 
+The web page creates a key for each purchase. It throws the key away after a clear answer, so the next click is a new purchase. If the connection drops or the server fails, it keeps the key, so trying again is safe, even after a page refresh.
+
 ## Load test results
 
 `load_test.py` sends 1,000 orders at once for a product with 10 in stock. I ran it three times on the first version and four times on the current one:
@@ -93,6 +95,5 @@ The tests include 50 buyers competing for 10 items, and a forced database error 
 
 ## Known limits
 
-- **The web page does not send a key yet:** the API handles retries safely, but the Buy button does not use this yet. This is the next step.
 - **Speed:** SQLite allows only one write at a time, which limits how many orders it can handle. Moving to PostgreSQL is planned.
 - **No login:** anyone can add products or place orders.
