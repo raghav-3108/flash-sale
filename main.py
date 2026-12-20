@@ -1,8 +1,10 @@
+import sqlite3
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+import sqlite3
 
 from database import create_tables, get_db
 
@@ -21,6 +23,8 @@ class NewProduct(BaseModel):
 # The data someone must send to buy a product.
 class NewOrder(BaseModel):
     product_id: int
+    # A unique key for this purchase. A retry sends the same key again.
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 # The web page. It is not part of the API, so we hide it from /docs.
@@ -73,27 +77,42 @@ def create_product(product: NewProduct):
     return {"id": cursor.lastrowid, **product.model_dump()}
 
 
-# Safe: the stock check and the update happen in one step.
+# Safe for many buyers (stock check and update are one step)
+# and safe to retry (the same key never creates a second order).
 @app.post("/orders", status_code=201)
 def create_order(order: NewOrder):
-    with get_db() as db:
-        # 1. Read the stock
-        row = db.execute(
-            "SELECT stock FROM products WHERE id = ?", (order.product_id,)
-        ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Product not found")
+    try:
+        with get_db() as db:
+            # 1. Check the product exists
+            row = db.execute(
+                "SELECT id FROM products WHERE id = ?", (order.product_id,)
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Product not found")
 
-        # 2. stock check and reduction happens at same time
-        result = db.execute(
-            "UPDATE products SET stock = stock - 1 WHERE id = ? AND stock >0",
-            (order.product_id,),
-        )
-        if result.rowcount == 0:
-            raise HTTPException(status_code=409, detail="Sold out")
+            # 2. Save the order first, so a repeated key is caught before the
+            #    stock check. Otherwise a retry for the last item says "Sold out".
+            cursor = db.execute(
+                "INSERT INTO orders (product_id, idempotency_key) VALUES (?, ?)",
+                (order.product_id, order.idempotency_key),
+            )
 
-        # 3. Save the order
-        cursor = db.execute(
-            "INSERT INTO orders (product_id) VALUES (?)", (order.product_id,)
-        )
-    return {"order_id": cursor.lastrowid, "product_id": order.product_id}
+            # 3. Check and reduce the stock in one step. If it is sold out,
+            #    the error also removes the order saved above.
+            result = db.execute(
+                "UPDATE products SET stock = stock - 1 WHERE id = ? AND stock > 0",
+                (order.product_id,),
+            )
+            if result.rowcount == 0:
+                raise HTTPException(status_code=409, detail="Sold out")
+        return {"order_id": cursor.lastrowid, "product_id": order.product_id}
+    except sqlite3.IntegrityError:
+        # This key may already be used. Find the original order.
+        with get_db() as db:
+            saved = db.execute(
+                "SELECT id, product_id FROM orders WHERE idempotency_key = ?",
+                (order.idempotency_key,),
+            ).fetchone()
+        if saved is None:
+            raise  # a different database problem, so don't hide it
+        return {"order_id": saved["id"], "product_id": saved["product_id"]}

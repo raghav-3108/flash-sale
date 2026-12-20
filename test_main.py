@@ -112,14 +112,14 @@ def test_buying_missing_product_returns_404(client):
     assert client.post("/orders", json={"product_id": 999}).status_code == 404
 
 
-def test_error_halfway_puts_the_stock_back(client):
+def test_error_halfway_undoes_the_order(client):
     product_id = add_product(client, stock=5)
 
-    # Make the database refuse new orders, so saving the order fails
-    # AFTER the stock has already been reduced.
+    # Make the database refuse stock changes, so reducing the stock fails
+    # AFTER the order has already been saved.
     with database.get_db() as db:
         db.execute("""
-            CREATE TRIGGER refuse_orders BEFORE INSERT ON orders
+            CREATE TRIGGER refuse_updates BEFORE UPDATE ON products
             BEGIN SELECT RAISE(ABORT, 'forced error'); END
         """)
 
@@ -150,3 +150,60 @@ def test_many_buyers_cannot_oversell(client):
     assert results.count(409) == 40
     assert get_stock(client, product_id) == 0
     assert count_orders() == 10
+
+
+# ---------- Retries (idempotency) ----------
+
+def test_retry_returns_the_original_order(client):
+    product_id = add_product(client, stock=5)
+    order = {"product_id": product_id, "idempotency_key": "abc"}
+
+    first = client.post("/orders", json=order)
+    retry = client.post("/orders", json=order)
+
+    assert first.status_code == retry.status_code == 201
+    assert retry.json() == first.json()
+    assert get_stock(client, product_id) == 4
+    assert count_orders() == 1
+
+
+def test_new_key_is_a_new_order(client):
+    product_id = add_product(client, stock=5)
+    for key in ["abc", "xyz"]:
+        order = {"product_id": product_id, "idempotency_key": key}
+        assert client.post("/orders", json=order).status_code == 201
+    assert get_stock(client, product_id) == 3
+    assert count_orders() == 2
+
+
+def test_retry_after_buying_the_last_item(client):
+    product_id = add_product(client, stock=1)
+    order = {"product_id": product_id, "idempotency_key": "abc"}
+
+    first = client.post("/orders", json=order)
+    retry = client.post("/orders", json=order)
+    assert retry.status_code == 201  # not "Sold out": this buyer owns the item
+    assert retry.json() == first.json()
+
+    # A different buyer is still told it is sold out
+    other = {"product_id": product_id, "idempotency_key": "xyz"}
+    assert client.post("/orders", json=other).status_code == 409
+    assert count_orders() == 1
+
+
+def test_same_key_at_the_same_moment(client):
+    requests = 20
+    product_id = add_product(client, stock=10)
+    everyone_ready = Barrier(requests)
+
+    def buy(_):
+        everyone_ready.wait()
+        order = NewOrder(product_id=product_id, idempotency_key="abc")
+        return create_order(order)["order_id"]
+
+    with ThreadPoolExecutor(max_workers=requests) as pool:
+        order_ids = set(pool.map(buy, range(requests)))
+
+    assert len(order_ids) == 1
+    assert get_stock(client, product_id) == 9
+    assert count_orders() == 1

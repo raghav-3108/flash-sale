@@ -24,19 +24,31 @@ UPDATE products SET stock = stock - 1 WHERE id = ? AND stock > 0
 
 The database runs one write at a time, so no other buyer can get in between the check and the update. If no row was changed, the item is sold out and the buyer gets a `409` response.
 
-The stock update and the new order are also in one **transaction**. If saving the order fails, the stock goes back to what it was.
+The stock update and the new order are also in one **transaction**. If any step fails, everything is undone.
+
+## Retrying safely
+
+If a buyer's connection drops, they do not know whether the order was saved, so they try again. To avoid a second order, a request can include an `idempotency_key`, a unique value for that purchase:
+
+```json
+{"product_id": 1, "idempotency_key": "a-unique-value"}
+```
+
+The key column is `UNIQUE`, so the database itself refuses a second order with the same key, even if both requests arrive at the same moment. The retry gets the original order back.
+
+The order is saved before the stock is checked. Otherwise, a buyer who got the last item and retried would be told "Sold out".
 
 ## Load test results
 
-`load_test.py` sends 1,000 orders at once for a product with 10 in stock. I ran it three times on each version:
+`load_test.py` sends 1,000 orders at once for a product with 10 in stock. I ran it three times on the first version and four times on the current one:
 
 | | Check, then update | One-step update (this project) |
 |---|---|---|
 | Orders accepted | 352 to 388 | **10 every time** |
 | Oversold by | 342 to 378 | **0** |
-| Time for 1,000 requests | 9.4 to 10.3 s | 7.0 to 7.9 s |
+| Time for 1,000 requests | 9.4 to 10.3 s | 8.1 to 12.4 s |
 
-Measured on a laptop (Intel i5-12500H, 16 GB RAM, Windows 11, Python 3.13), with the server and the test on the same machine. The "check, then update" version is not in this repository. It was a temporary copy made for comparison.
+Measured on a laptop (Intel i5-12500H, 16 GB RAM, Windows 11, Python 3.13), with the server and the test on the same machine. The "check, then update" version is not in this repository. It was a temporary copy made for comparison. Times vary a lot between runs, so the important result is the number of orders, not the speed.
 
 ## Run it
 
@@ -73,14 +85,14 @@ The database is created with sample products the first time you start the app.
 ## Tests
 
 ```bash
-pytest                 # 14 automated tests
+pytest                 # 18 automated tests
 python load_test.py    # 1,000 buyers at once
 ```
 
-The tests include 50 buyers competing for 10 items, and a forced database error halfway through an order to check that the stock is put back. Both commands use temporary databases, so your real data is not touched.
+The tests include 50 buyers competing for 10 items, and a forced database error halfway through an order to check that nothing is left half done. Both commands use temporary databases, so your real data is not touched.
 
 ## Known limits
 
-- **Duplicate orders:** if a buyer's connection drops and they try again, they can buy twice. Fixing this is the next step.
+- **The web page does not send a key yet:** the API handles retries safely, but the Buy button does not use this yet. This is the next step.
 - **Speed:** SQLite allows only one write at a time, which limits how many orders it can handle. Moving to PostgreSQL is planned.
 - **No login:** anyone can add products or place orders.
